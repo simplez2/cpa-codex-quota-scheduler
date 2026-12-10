@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,29 +15,18 @@ def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
-def latest_cpa():
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "cpa-1panel-images"}
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(
-        "https://api.github.com/repos/router-for-me/CLIProxyAPI/releases/latest",
-        headers=headers,
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        release = json.load(response)
-    if release.get("draft") or release.get("prerelease"):
-        raise ValueError("Expected a stable CPA release")
-    return release["tag_name"]
-
-
 def prepare(kind, destination, requested_cpa):
     if destination.exists():
         raise ValueError("Build destination already exists")
     if kind == "cpa":
         manifest = json.loads((ROOT / "integration/continuity-host-patch-v8.0.73.json").read_text())
-        tag = latest_cpa() if requested_cpa == "latest" else requested_cpa
-        repository = "https://github.com/router-for-me/CLIProxyAPI.git"
+        tag = manifest["upstream_tag"]
+        if requested_cpa not in ("compatible", tag):
+            raise ValueError(
+                f"CPA version {requested_cpa!r} has no compatible patch; "
+                f"use compatible or {tag}, or update the patch manifest first"
+            )
+        repository = manifest["upstream_repository"]
         patch = ROOT / "integration" / manifest["patch_file"]
         if hashlib.sha256(patch.read_bytes()).hexdigest() != manifest["patch_sha256"]:
             raise ValueError("CPA compatibility patch checksum mismatch")
@@ -52,7 +40,7 @@ def prepare(kind, destination, requested_cpa):
         raise ValueError("Expected a stable version tag")
     run("git", "-c", "core.autocrlf=false", "clone", "--depth=1", "--branch", tag, repository, str(destination))
     commit = run("git", "rev-parse", "HEAD", cwd=destination)
-    if kind == "cpa" and tag == manifest["upstream_tag"] and commit != manifest["upstream_commit"]:
+    if kind == "cpa" and commit != manifest["upstream_commit"]:
         raise ValueError("CPA tag no longer matches its verified base")
     if kind == "keeper" and commit != "9db74cfc380d11064af80cf1626efd6e3d068217":
         raise ValueError("Keeper tag no longer matches its verified base")
@@ -95,6 +83,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("kind", choices=["cpa", "keeper"])
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--cpa-version", default="latest")
+    parser.add_argument("--cpa-version", default="compatible")
     args = parser.parse_args()
     prepare(args.kind, args.destination.resolve(), args.cpa_version)
