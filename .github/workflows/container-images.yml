@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       cpa_version:
-        description: Stable CPA tag or latest
+        description: Latest verified upstream, or an explicit stable tag (validation only unless both match)
         default: latest
         type: string
   schedule:
@@ -48,20 +48,22 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install WebSocket acceptance dependency
-        if: matrix.kind == 'cpa'
-        run: python3 -m pip install websocket-client==1.8.0
-
       - name: Prepare compatible source
         id: source
         env:
           CPA_VERSION: ${{ inputs.cpa_version || 'latest' }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 integration/images/prepare.py '${{ matrix.kind }}' '${{ runner.temp }}/source-${{ matrix.kind }}' --cpa-version "$CPA_VERSION"
+        run: python3 integration/images/prepare.py '${{ matrix.kind }}' '${{ runner.temp }}/source-${{ matrix.kind }}' --cpa-version "$CPA_VERSION" --latest-channel
+
+      - name: Install WebSocket acceptance dependency
+        if: matrix.kind == 'cpa' && steps.source.outputs.source != ''
+        run: python3 -m pip install websocket-client==1.8.0
 
       - uses: docker/setup-buildx-action@v3
+        if: steps.source.outputs.source != ''
 
       - name: Build and validate image
+        if: steps.source.outputs.source != ''
         uses: docker/build-push-action@v6
         with:
           context: ${{ steps.source.outputs.source }}
@@ -78,16 +80,18 @@ jobs:
           cache-to: type=gha,mode=max,scope=onepanel-${{ matrix.kind }}
 
       - name: Verify CPA recovery and scheduling with released plugin
-        if: matrix.kind == 'cpa'
+        if: matrix.kind == 'cpa' && steps.source.outputs.source != ''
         run: python3 integration/images/acceptance.py --image local/onepanel-cpa:tested --output '${{ runner.temp }}/acceptance'
 
       - uses: docker/login-action@v3
+        if: steps.source.outputs.source != '' && steps.source.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish latest
+        if: steps.source.outputs.source != '' && steps.source.outputs.publish == 'true'
         env:
           PACKAGE: ${{ matrix.package }}
           OWNER: ${{ github.repository_owner }}
