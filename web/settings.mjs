@@ -59,7 +59,7 @@ export const fields = [
   ['max_ban','本地自动退避上限','advanced','duration','必须不短于上述默认冷却；不会截短上游明确要求的 Retry-After。'],
   ['half_open_probe_timeout','恢复探测预约期限','advanced','duration','1 分钟至 2 小时；同一凭据只允许一个恢复探测。已发送的探测等待真实结束，不因计时到期放出第二个。'],
   ['half_open_retry_after','恢复探测失败后的基础等待','advanced','duration','至少 1 秒且不超过默认冷却；连续失败递增退避，更长的上游冷却要求优先。'],
-  ['cpa_management_url','CPA 内部管理请求地址','connection','url','插件从服务器内部访问此地址，通常以 /v0/management/api-call 结尾。'],
+  ['cpa_management_url','CPA 内部管理请求地址','connection','url','旧版使用 /v0/management/api-call。v8 的 /v8/management/credentials（或 /v8/management/requests/api-call）仅用于只读隔离诊断；额度刷新、预热、调度与凭据写入暂不支持，禁止用于生产流量。'],
   ['cpa_management_key_file','管理密钥文件路径','connection','text','服务器或容器中的已挂载文件路径；面板不会读取或显示密钥内容。'],
   ['state_path','调度状态文件路径','connection','text','保存账号选择、额度缓存、冷却及预热记录。更换路径前需迁移已有状态。'],
   ['quota_url','上游额度查询地址','connection','url','默认使用 ChatGPT 原生额度接口。'],

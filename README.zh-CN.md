@@ -2,6 +2,8 @@
 
 源码版本：**0.3.55**。
 
+**本审查分支仅提供 CPA v8 管理清单只读隔离诊断，不代表业务调度兼容 CPA 8.2.0。** 诊断实例不得承接生产请求；旧版正式升级前请阅读[兼容边界和验收结果](docs/CPA_V8_READONLY_COMPATIBILITY.md)。
+
 均衡模式可选 `balanced_priority_policy: capacity_deadline`。平时先用有 5h 和周双重限制的账号；快到自然周重置的纯周账号会接新会话或已过缓存期的安全接续。双限额号只有错过本轮就来不及补用、且确有纯周冲刺余裕时，才能在最后冲刺中抢跑。打开 `prefer_reset_credits` 后，普通双限额派单还会计算哪一个号用掉当前余量能更早到周保留线，考虑套餐支持的卡数、到期时间及每轮 5h 容量。由客户决定何时手动用卡；原有到期自动用卡设置独立。集体重置预告可填在 `collective_reset_window`，不能据此预支额度。见[调度模型与边界](docs/CAPACITY_DEADLINE.md)。
 
 均衡模式可选择 `balanced_priority_policy: reset_weighted`：在可用 5h

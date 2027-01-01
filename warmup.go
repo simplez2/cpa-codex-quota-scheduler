@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,7 +151,7 @@ func (s *schedulerRuntimeState) scheduleWarmup(parent context.Context, skipAuthI
 	s.mu.RUnlock()
 	// Foreground protection is credential-scoped. Continuous traffic on one
 	// credential must not starve idle siblings' weekly or five-hour activation.
-	if !cfg.Enabled || !cfg.WarmupEnabled || strings.TrimSpace(cfg.StatePath) == "" || parent.Err() != nil {
+	if !cfg.Enabled || !cfg.WarmupEnabled || cpaLegacyManagementError(cfg.CPAManagementURL) != nil || strings.TrimSpace(cfg.StatePath) == "" || parent.Err() != nil {
 		return
 	}
 	if !s.generationOwnerActive() {
@@ -825,6 +826,10 @@ func (s *schedulerRuntimeState) executeWarmup(parent context.Context, cfg plugin
 }
 
 func (s *schedulerRuntimeState) executeCPAWarmup(parent context.Context, cfg pluginConfig, candidate warmupCandidate) {
+	if cpaLegacyManagementError(cfg.CPAManagementURL) != nil {
+		// No outcome or persisted state is changed in diagnostic mode.
+		return
+	}
 	if candidate.ConcurrencyRequestID == "" {
 		s.selectionMu.Lock()
 		id, ok := s.beginWarmupConcurrency(candidate, cfg)
@@ -1379,15 +1384,24 @@ func (s *schedulerRuntimeState) cpaWarmupEligibleAuths(ctx context.Context, cfg 
 // applying warmup-specific transport rules. Quota refresh uses the same raw
 // inventory to fail closed before asking quota probe to touch a credential.
 func cpaManagementAuthFiles(ctx context.Context, cfg pluginConfig) ([]cpaAuthFileEntry, error) {
+	if err := cpaLegacyManagementError(cfg.CPAManagementURL); err != nil {
+		return nil, err
+	}
+	return readCPAInventory(ctx, cfg)
+}
+
+// readCPAInventory performs only an authenticated inventory GET. Its v8 use is
+// confined to compatibility diagnostics; no rows feed scheduler decisions.
+func readCPAInventory(ctx context.Context, cfg pluginConfig) ([]cpaAuthFileEntry, error) {
 	keyRaw, err := os.ReadFile(cfg.CPAManagementKeyFile)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("CPA inventory management key unavailable")
 	}
 	managementKey := strings.TrimSpace(string(keyRaw))
 	if managementKey == "" {
 		return nil, errors.New("CPA management key is empty")
 	}
-	endpoint, err := cpaAuthFilesEndpoint(cfg.CPAManagementURL)
+	endpoint, err := cpaInventoryEndpoint(cfg.CPAManagementURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1401,28 +1415,122 @@ func cpaManagementAuthFiles(ctx context.Context, cfg pluginConfig) ([]cpaAuthFil
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		return nil, errors.New("CPA inventory request failed")
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
+	// An HTTP rejection is authoritative even when its error body is huge
+	// or stalled. Never read an error body or turn a 429 into a retryable
+	// transport timeout.
+	if resp.StatusCode != http.StatusOK {
+		return nil, cpaInventoryHTTPError(resp.StatusCode)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("CPA auth-files returned HTTP %d", resp.StatusCode)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
+	if errors.Is(err, context.Canceled) {
+		return nil, context.Canceled
 	}
-	var result struct {
-		Files []cpaAuthFileEntry `json:"files"`
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, context.DeadlineExceeded
 	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, err
+	if err != nil || len(raw) > 4<<20 {
+		return nil, errors.New("CPA inventory response read failed or exceeded limit")
 	}
-	return result.Files, nil
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, errors.New("invalid CPA inventory response")
+	}
+	var inventory json.RawMessage
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, errors.New("invalid CPA inventory response")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, errors.New("invalid CPA inventory response")
+		}
+		switch key {
+		case "total", "page", "page_size", "has_more":
+			return nil, errors.New("CPA inventory response is paginated")
+		case "files":
+			if inventory != nil {
+				return nil, errors.New("duplicate CPA inventory files array")
+			}
+			inventory = value
+		}
+	}
+	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
+		return nil, errors.New("invalid CPA inventory response")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("invalid CPA inventory response")
+	}
+	// The historical v0 reader treats an explicitly present JSON null as
+	// empty inventory. Preserve that contract for v0 clients, while v8
+	// diagnostics require a real, non-null array and never modify state.
+	if bytes.Equal(bytes.TrimSpace(inventory), []byte("null")) && cpaManagementMode(cfg.CPAManagementURL) == "legacy_configured" {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(inventory, &entries); err != nil || entries == nil {
+		return nil, errors.New("missing or invalid CPA inventory files array")
+	}
+	files := make([]cpaAuthFileEntry, len(entries))
+	for i, entry := range entries {
+		if trimmed := bytes.TrimSpace(entry); len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, errors.New("invalid CPA inventory entry")
+		}
+		if err := json.Unmarshal(entry, &files[i]); err != nil {
+			return nil, errors.New("invalid CPA inventory entry")
+		}
+	}
+	return files, nil
+}
+
+// cpaInventoryEndpoint is GET-only. Never use this resolver for writes.
+// Use the legacy inventory for a legacy configuration, and the documented
+// v8 inventory only for an explicitly configured v8 diagnostic. Never try
+// another route on failure, and never reinterpret this URL for writes.
+func cpaInventoryEndpoint(apiCallEndpoint string) (string, error) {
+	input := strings.TrimSpace(apiCallEndpoint)
+	u, err := url.Parse(input)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
+		u.RawPath != "" || u.RawQuery != "" || u.ForceQuery ||
+		strings.ContainsAny(input, "#\\") {
+		return "", errors.New("invalid CPA inventory management URL")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", errors.New("invalid CPA inventory management port")
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("invalid CPA inventory management port")
+	}
+	switch u.Path {
+	case "/v0/management/api-call", "/v0/management/api-call/":
+		u.Path = "/v0/management/auth-files"
+	case "/v8/management/credentials", "/v8/management/credentials/",
+		"/v8/management/requests/api-call", "/v8/management/requests/api-call/":
+		u.Path = "/v8/management/credentials"
+	default:
+		return "", errors.New("unsupported CPA inventory management path")
+	}
+	return u.String(), nil
 }
 
 // cpaActiveCodexAuthIndexes returns the host's current routing inventory. It
 // uses the CPA credential status, without inspecting free-form notes.
 func cpaActiveCodexAuthIndexes(ctx context.Context, cfg pluginConfig) (map[string]struct{}, error) {
+	if err := cpaLegacyManagementError(cfg.CPAManagementURL); err != nil {
+		return nil, err
+	}
 	if hostAPIAvailable() {
 		result, err := callHost(pluginabi.MethodHostAuthList, map[string]any{})
 		if err == nil {

@@ -215,6 +215,9 @@ func fetchCPAQuota(ctx context.Context, cfg pluginConfig, auth cpaAuthFileEntry)
 
 func fetchCPANative(ctx context.Context, cfg pluginConfig, auth cpaAuthFileEntry, method, endpoint, data string, extra map[string]string) (cpaAPICallResponse, error) {
 	var result cpaAPICallResponse
+	if err := cpaLegacyManagementError(cfg.CPAManagementURL); err != nil {
+		return result, err
+	}
 	key, err := os.ReadFile(cfg.CPAManagementKeyFile)
 	if err != nil || strings.TrimSpace(string(key)) == "" {
 		return result, errors.New("management_key_unavailable")
@@ -291,6 +294,9 @@ func (s *schedulerRuntimeState) refreshOnce(ctx context.Context) {
 	s.mu.RUnlock()
 	if !cfg.Enabled {
 		return
+	}
+	if cpaLegacyManagementError(cfg.CPAManagementURL) != nil {
+		return // diagnostics use their own separate worker
 	}
 	batchCtx, cancelBatch := context.WithTimeout(ctx, quotaRefreshBudget(cfg.RefreshInterval))
 	defer cancelBatch()

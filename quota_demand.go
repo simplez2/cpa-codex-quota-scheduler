@@ -40,6 +40,9 @@ func (s *schedulerRuntimeState) resetCPACredentialCooldown(ctx context.Context, 
 	snapshot, found := s.lookupQuotaLocked(authID, "")
 	cfg := s.cfg
 	s.mu.RUnlock()
+	if err := cpaLegacyManagementError(cfg.CPAManagementURL); err != nil {
+		return pluginapi.HostRoutingResetCooldownResponse{}, err
+	}
 	authIndex := ""
 	if found {
 		authIndex = strings.TrimSpace(snapshot.AuthIndex)

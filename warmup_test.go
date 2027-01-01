@@ -1116,7 +1116,7 @@ func TestWarmupHeaderless429EntersProbation(t *testing.T) {
 			t.Errorf("authorization = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/auth-files" {
+		if r.URL.Path == "/v0/management/auth-files" {
 			_, _ = w.Write([]byte(`{"files":[{"id":"acct","auth_index":"idx","provider":"codex","status":"active","note":"imported account"}]}`))
 			return
 		}
@@ -1142,7 +1142,7 @@ func TestWarmupHeaderless429EntersProbation(t *testing.T) {
 
 	cfg := defaultPluginConfig()
 
-	cfg.CPAManagementURL = server.URL
+	cfg.CPAManagementURL = server.URL + "/v0/management/api-call"
 	cfg.CPAManagementKeyFile = keyPath
 	cfg.StatePath = ""
 	cfg.WarmupModel = futureModel

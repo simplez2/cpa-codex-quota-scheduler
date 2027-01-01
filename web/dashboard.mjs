@@ -203,7 +203,7 @@ async function api(path,options={}) {
     if(response.status===403)throw new Error('CPA 拒绝此接口的访问（HTTP 403），请检查管理权限或访问限制。当前登录信息继续保留。');
     const result=await response.json().catch(()=>({}));
     if(!response.ok){
-      const messages={invalid_settings:'设置未保存，请检查标记的参数。',auth_not_active:'账号当前不可用，请刷新后选择。',quota_not_fresh:'账号额度快照已过期，请等待下一轮查询。',auth_quarantined:'账号仍处于冷却或恢复探测中。',auth_not_eligible:'账号额度条件不满足切换要求。',state_persistence_failed:'状态未能写入磁盘，操作未完成。',generation_not_active:'调度器正在切换实例，请稍后再试。'};
+      const messages={invalid_settings:'设置未保存，请检查标记的参数。',cpa_v8_readonly_unsupported:'CPA v8 仅支持隔离只读诊断，此操作未执行。',invalid_management_url:'CPA 管理地址无效，此操作未执行。',auth_not_active:'账号当前不可用，请刷新后选择。',quota_not_fresh:'账号额度快照已过期，请等待下一轮查询。',auth_quarantined:'账号仍处于冷却或恢复探测中。',auth_not_eligible:'账号额度条件不满足切换要求。',state_persistence_failed:'状态未能写入磁盘，操作未完成。',generation_not_active:'调度器正在切换实例，请稍后再试。'};
       const error=new Error(messages[result.error]||'操作未完成（HTTP '+response.status+'），请检查 CPA 连接或配置。');
       if(result.error==='invalid_settings')error.fields=result.fields;
       if(result.error==='recovery_persistence_failed')error.message='内存状态已更新，但写入状态文件失败，重启后可能恢复旧记录。请检查“连接与高级”中的状态路径和服务器写入权限。';
@@ -715,9 +715,17 @@ async function refresh(force=false) {
     $('last-read').textContent = '面板更新 ' + new Date().toLocaleTimeString('zh-CN');
     const warnings = [];
     if (!state.enabled) warnings.push('调度器已关闭。');
-    if (state.generation_managed && !state.generation_active) warnings.push('当前插件实例未取得运行权，请检查 CPA 插件加载状态。');
-    if ((state.quota_refresh_targets ?? 0) === 0 && (state.snapshots?.length ?? 0) === 0) warnings.push('CPA 当前返回 0 个 Codex 认证账号；没有账号可分配或预热。');
-    if (state.last_error || state.quota_refresh_error) warnings.push('额度查询异常：' + (state.quota_refresh_error || state.last_error));
+    if (state.cpa_management_mode === 'v8_readonly_diagnostic') {
+      const d=state.cpa_inventory_diagnostic;
+      const result=d?.status==='ok' ? `清单读取成功（${d.count} 条元数据）。` : `清单诊断：${d?.status||'pending'}。`;
+      warnings.push('CPA v8 隔离只读诊断：'+result+' 调度、额度刷新、预热及凭据写入未通过兼容验证，不可用于生产。401、403、404、429 后仅在重新配置时复查。');
+    } else if (state.cpa_management_mode === 'invalid_management_url') {
+      warnings.push('CPA 管理地址无效，调度和管理操作均未执行。');
+    } else {
+      if (state.generation_managed && !state.generation_active) warnings.push('当前插件实例未取得运行权，请检查 CPA 插件加载状态。');
+      if ((state.quota_refresh_targets ?? 0) === 0 && (state.snapshots?.length ?? 0) === 0) warnings.push('CPA 当前返回 0 个 Codex 认证账号；没有账号可分配或预热。');
+      if (state.last_error || state.quota_refresh_error) warnings.push('额度查询异常：' + (state.quota_refresh_error || state.last_error));
+    }
     notice(warnings.join(' '));
   } catch (error) {
     if (epoch !== authEpoch) return;
