@@ -154,7 +154,7 @@ func inspectAuthExpiryDocument(name string, raw json.RawMessage, now time.Time) 
 // Called only by the serialized quota refresh loop, once per actual upstream
 // observation. Cache reads and failed requests never advance confirmation.
 func (s *schedulerRuntimeState) reconcileAuthExpiry(ctx context.Context, cfg pluginConfig, auth cpaAuthFileEntry, doc authExpiryDocument, documentErr error, snapshot quotaSnapshot, fetchErr error, observedAt time.Time, call authExpiryHostCall, save authExpirySave) {
-	if !s.generationOwnerActive() {
+	if cpaLegacyManagementError(cfg.CPAManagementURL) != nil || !s.generationOwnerActive() {
 		return
 	}
 	s.mu.RLock()
@@ -313,6 +313,9 @@ func authExpiryQuarantined(id string) bool {
 // Use CPA's native upload route: its synthesizer preserves routing attributes
 // (proxy, prefix, priority and custom headers) as well as the credential JSON.
 func saveNativeAuthExpiry(ctx context.Context, cfg pluginConfig, doc authExpiryDocument) error {
+	if err := cpaLegacyManagementError(cfg.CPAManagementURL); err != nil {
+		return err
+	}
 	endpoint, err := cpaAuthFilesEndpoint(cfg.CPAManagementURL)
 	if err != nil {
 		return errors.New("repair_failed")

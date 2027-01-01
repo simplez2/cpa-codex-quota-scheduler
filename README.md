@@ -9,6 +9,8 @@ Source version: **0.3.55**. Published platform builds and checksums are availabl
 from [GitHub Releases](https://github.com/simplez2/cpa-codex-quota-scheduler/releases).
 See [CPA permissions and compatibility](CPA_PERMISSIONS.md) before installation.
 
+**Review branch only:** CPA v8 management read-only diagnostics are tested separately. This is not a CPA 8.2.0 scheduler upgrade, and the diagnostic instance must not serve production traffic. See [compatibility scope and test results](docs/CPA_V8_READONLY_COMPATIBILITY.md).
+
 With `capacity_deadline` and `prefer_reset_credits`, ordinary dual-account placements
 can favor a credential that can reach its weekly reserve earlier with usable manual
 reset cards. Both burst and steady arrivals are considered. Natural weekly sprints

@@ -621,6 +621,43 @@ func cliproxyPluginShutdown() {
 
 // handleMethod routes a CPA method to its handler.
 func handleMethod(method string, request []byte) ([]byte, error) {
+	// Diagnostic modes never participate in routing or credential operations.
+	// Keep both host request intercepts fail-closed; returning Handled:false
+	// from scheduler.pick would instead permit native routing.
+	schedulerRuntime.mu.RLock()
+	blocked := cpaLegacyManagementError(schedulerRuntime.cfg.CPAManagementURL)
+	active := schedulerRuntime.cfg.Enabled && !schedulerRuntime.detached
+	schedulerRuntime.mu.RUnlock()
+	if blocked != nil {
+		switch method {
+		case pluginabi.MethodRequestInterceptBefore, pluginabi.MethodRequestInterceptAfter:
+			if !active {
+				return okEnvelope(pluginapi.RequestInterceptResponse{})
+			}
+			return okEnvelope(cpaManagementBlockedResponse(blocked))
+		case pluginabi.MethodSchedulerPick:
+			if !active {
+				return okEnvelope(pluginapi.SchedulerPickResponse{Handled: false})
+			}
+			return nil, blocked
+		case pluginabi.MethodSchedulerContinuity:
+			if !active {
+				return okEnvelope(pluginapi.SchedulerContinuityResponse{Action: "disabled", Reason: "disabled"})
+			}
+			return nil, blocked
+		case pluginabi.MethodUsageHandle:
+			return okEnvelope(map[string]any{})
+		case pluginabi.MethodRequestComplete:
+			// Drain an exact in-flight legacy slot after reconfigure without
+			// invoking quota recovery, new scheduling, or persistent writes.
+			var completion pluginapi.RequestCompletion
+			if err := json.Unmarshal(request, &completion); err != nil {
+				return nil, err
+			}
+			schedulerRuntime.concurrencyComplete(completion.RequestID)
+			return okEnvelope(map[string]any{})
+		}
+	}
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		var lifecycle lifecycleRequest
@@ -696,7 +733,7 @@ func pluginRegistration() registration {
 				{Name: "quota_refresh_cooldown", Type: pluginapi.ConfigFieldTypeString, Description: "Per-account cooldown for standby native quota queries. Defaults to 2m; the active account uses refresh_interval."},
 				{Name: "quota_url", Type: pluginapi.ConfigFieldTypeString, Description: "Native Codex quota endpoint queried via CPA api-call. Defaults to https://chatgpt.com/backend-api/wham/usage."},
 				{Name: "quota_refresh_batch", Type: pluginapi.ConfigFieldTypeInteger, Description: "Maximum sequential quota queries per refresh tick (1-100, default 8)."},
-				{Name: "cpa_management_url", Type: pluginapi.ConfigFieldTypeString, Description: "CPA Management api-call endpoint shared by quota polling and warmup; auth-files is resolved under the same base path. No separate warmup endpoint is required."},
+				{Name: "cpa_management_url", Type: pluginapi.ConfigFieldTypeString, Description: "Legacy supported configuration: /v0/management/api-call. /v8/management/credentials (or /v8/management/requests/api-call) is diagnostic GET-only; targeted management operations and routing are unavailable. Not for production traffic."},
 				{Name: "cpa_management_key_file", Type: pluginapi.ConfigFieldTypeString, Description: "Mounted owner-readable CPA management key file; the key is never placed in YAML or logs."},
 				{Name: "quota_probe_on_demand", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Suspend idle quota polling; query after new usage or bounded initialization/reset/warmup events."},
 				{Name: "auth_expiry_auto_repair", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Repair stale top-level expiry on explicit opaque personal access tokens only after two unchanged native quota authentications. OAuth and JWT expiry remain authoritative."},
@@ -1106,7 +1143,11 @@ func dispatchManagement(req pluginapi.ManagementRequest) pluginapi.ManagementRes
 	if response, ok := dashboardResource(method, req.Path); ok {
 		return response
 	}
-
+	if blocked := schedulerRuntime.cpaLegacyManagementError(); blocked != nil &&
+		method != http.MethodGet &&
+		!(method == http.MethodPost && matchesManagementPath(req.Path, "/settings/validate")) {
+		return jsonManagementResponse(http.StatusConflict, map[string]string{"error": blocked.Error()})
+	}
 	switch {
 	case method == http.MethodGet && matchesManagementPath(req.Path, "/settings"):
 		return jsonManagementResponse(http.StatusOK, currentPanelSettings())

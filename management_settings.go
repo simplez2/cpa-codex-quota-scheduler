@@ -127,6 +127,9 @@ func validatePanelSettings(config, changes map[string]any) (map[string]any, map[
 			fields[name] = "请输入不含密钥、查询参数或片段的完整 HTTP(S) 地址。"
 		}
 	}
+	if _, err := cpaInventoryEndpoint(fmt.Sprint(actual["cpa_management_url"])); err != nil {
+		fields["cpa_management_url"] = "请使用官方 v0 管理请求路径，或仅用于测试的 v8 只读清单路径；不支持其他路径。"
+	}
 	for _, name := range []string{"state_path", "cpa_management_key_file"} {
 		value := fmt.Sprint(actual[name])
 		if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\x00\r\n") {

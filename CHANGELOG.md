@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (read-only review branch)
+
+- Separate authenticated v8 inventory diagnostics from the legacy scheduler; validate canonical management endpoints and fail closed for unsupported v8 scheduler, targeted requests and plugin-owned mutations. This is a source-only review candidate, not a deployable CPA 8.2.0 business scheduler. See [compatibility scope](docs/CPA_V8_READONLY_COMPATIBILITY.md).
+
 ## 0.3.55 — 2026-11-21
 
 - Keep observed quota exhaustion visible in account recovery while the credential is idle, with the observation time and an explicit wait for recheck after the reset deadline. An account-wide upstream limit without an exhausted percentage does not claim a specific window. Short recovery lists keep their own height beside the allocation panel.

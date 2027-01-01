@@ -92,12 +92,13 @@ type schedulerRuntimeState struct {
 	generationMu          sync.Mutex
 	generation            schedulerGenerationOwnership
 
-	cfg         pluginConfig
-	quotas      map[string]quotaSnapshot // indexed by AuthID and AuthIndex aliases
-	identities  map[string]string        // quota probe auth_index -> CPA auth file/AuthID
-	lastRefresh time.Time
-	lastError   string
-	refreshes   int
+	cfg                    pluginConfig
+	quotas                 map[string]quotaSnapshot // indexed by AuthID and AuthIndex aliases
+	identities             map[string]string        // quota probe auth_index -> CPA auth file/AuthID
+	lastRefresh            time.Time
+	lastError              string
+	cpaInventoryDiagnostic cpaInventoryDiagnostic
+	refreshes              int
 
 	cancel                      context.CancelFunc
 	wg                          sync.WaitGroup
@@ -246,6 +247,7 @@ func configureSchedulerRuntime(raw []byte) {
 	schedulerRuntime.identities = make(map[string]string)
 	schedulerRuntime.lastRefresh = time.Time{}
 	schedulerRuntime.lastError = ""
+	schedulerRuntime.cpaInventoryDiagnostic = cpaInventoryDiagnostic{}
 	schedulerRuntime.refreshes = 0
 	schedulerRuntime.stopping = false
 	schedulerRuntime.detached = false
@@ -302,6 +304,20 @@ func configureSchedulerRuntime(raw []byte) {
 	// Preserve active execution slots across hot reload and wake bounded queues.
 	schedulerRuntime.concurrency.notify()
 
+	if blocked := cpaLegacyManagementError(cfg.CPAManagementURL); blocked != nil {
+		// A diagnostic instance has no durable ownership, no old state reload,
+		// and no normal scheduler/credit/warmup refresh loop.
+		schedulerRuntime.mu.Lock()
+		schedulerRuntime.lastError = blocked.Error()
+		if cfg.Enabled && errors.Is(blocked, errCPAV8ReadOnly) {
+			ctx, cancel := context.WithCancel(context.Background())
+			schedulerRuntime.cancel = cancel
+			schedulerRuntime.wg.Add(1)
+			go schedulerRuntime.cpaReadOnlyLoop(ctx, cfg)
+		}
+		schedulerRuntime.mu.Unlock()
+		return
+	}
 	loadBanState(cfg.StatePath)
 	// Enabling auto-use or changing its lead time must not inherit a read-only
 	// cache schedule that falls after a card expires. Keep failure backoff intact.
@@ -364,7 +380,7 @@ func (s *schedulerRuntimeState) stopLocked() {
 	s.warmupMu.Unlock()
 	// Only the durable generation owner may commit or release shared state.
 	// A superseded retired DSO must never overwrite the active instance.
-	if s.generationOwnerActive() {
+	if s.cpaLegacyManagementError() == nil && s.generationOwnerActive() {
 		s.persistBanState()
 		if err := s.releaseGenerationOwnership(); err != nil {
 			slog.Warn("codex-quota-scheduler: could not release generation ownership", "error", err)
@@ -1788,6 +1804,8 @@ type runtimeStatus struct {
 	GenerationOwner               string                           `json:"generation_owner,omitempty"`
 	GenerationClaimedAt           string                           `json:"generation_claimed_at,omitempty"`
 	GenerationReason              string                           `json:"generation_supersede_reason,omitempty"`
+	CPAManagementMode             string                           `json:"cpa_management_mode"`
+	CPAInventoryDiagnostic        *cpaInventoryDiagnostic          `json:"cpa_inventory_diagnostic,omitempty"`
 	CPAConfigured                 bool                             `json:"cpa_configured"`
 	WarmupEnabled                 bool                             `json:"warmup_enabled"`
 	WarmupAccounts                map[string]warmupTrafficStatus   `json:"warmup_accounts"`
@@ -2261,6 +2279,14 @@ func (s *schedulerRuntimeState) status() runtimeStatus {
 	}
 	lastRefresh := s.lastRefresh
 	lastError := s.lastError
+	var inventoryDiagnostic *cpaInventoryDiagnostic
+	if cpaManagementMode(cfg.CPAManagementURL) == "v8_readonly_diagnostic" {
+		diagnostic := s.cpaInventoryDiagnostic
+		if diagnostic.Status == "" {
+			diagnostic.Status = "pending"
+		}
+		inventoryDiagnostic = &diagnostic
+	}
 	refreshes := s.refreshes
 	pricingModels := len(s.pricing)
 	configGeneration := s.configGeneration
@@ -2743,11 +2769,13 @@ func (s *schedulerRuntimeState) status() runtimeStatus {
 		GenerationObserved:            generation.ObservedGeneration,
 		GenerationOwner:               generation.OwnerFingerprint,
 		GenerationReason:              generation.SupersedeReason,
+		CPAManagementMode:             cpaManagementMode(cfg.CPAManagementURL),
+		CPAInventoryDiagnostic:        inventoryDiagnostic,
 		CPAConfigured:                 strings.TrimSpace(cfg.CPAManagementURL) != "",
-		WarmupEnabled:                 cfg.WarmupEnabled,
+		WarmupEnabled:                 cfg.WarmupEnabled && cpaLegacyManagementError(cfg.CPAManagementURL) == nil,
 		WarmupTraffic:                 warmupTraffic,
 		WarmupAccounts:                warmupAccounts,
-		WarmupExecutionMode:           "cpa_api_call",
+		WarmupExecutionMode:           cpaWarmupExecutionMode(cfg.CPAManagementURL),
 		Refreshes:                     refreshes,
 		FreshSnapshots:                count,
 		WindowOrder:                   append([]string(nil), cfg.WindowOrder...),
